@@ -261,6 +261,16 @@ engine.SetExecuterOptions(executerOpts)
 results := engine.ExecuteWithOpts(finalTemplates, r.hmapInputProvider, true)
 ```
 
+### Request Fingerprint Diversification
+
+A static request profile (one header order, one reuse policy, one TLS ClientHello) lets a WAF fingerprint the scanner and block it. `pkg/protocols/http/fingerprint` rotates the wire-level dimensions a WAF can observe without inspecting the payload:
+
+- **Header order/casing** (`HeaderProfile`): exact wire order is honoured on the unsafe `rawhttp` path by rewriting `UnsafeRawBytes`, and on pipelined requests through the ordered header slice; the `net/http` transport sorts keys, so there the same profile changes casing and optional headers instead.
+- **Connection reuse** (`ConnectionPolicy`): keep-alive versus `Connection: close`, expressed both on the request and through the per-host client pool key.
+- **TLS ClientHello** (`TLSProfile`): utls impersonation strategies (Chrome/random/custom JA3) applied in `httpclientpool`'s `DialTLSContext`. Each variant id participates in the client and transport hashes, so every ClientHello shape gets its own pooled transport instead of being silently shared.
+
+The `Selector` owns the **template -> target -> variant -> use count** table and picks a variant per request. It never repeats a variant against a target while an unused compatible variant remains, and handles the four boundaries explicitly: an empty set (`ErrEmptyVariant`), an incompatible scheme (`ErrNoCompatibleVariant`), an exhausted per-target set (reuse the least-used variant or `ErrVariantExhausted`), and aborted requests (`Release` restores the slot). Selection is map-only with a short critical section; the benchmark keeps 100,000 selections around 0.2 ms-scale per op, well inside the 300 ms budget. `Snapshot` reports coverage, Shannon evenness and reuse rate, and the runner prints the table in verbose mode. Diversification is opt-in via `-fpd`/`-fingerprint-diversify` and has zero selection cost when disabled.
+
 ### Adding a New Protocol
 
 Protocols form the core of Nuclei Engine. All the request types like `http`, `dns`, etc. are implemented in form of protocol requests.

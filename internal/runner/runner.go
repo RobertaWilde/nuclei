@@ -72,6 +72,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	httpProtocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/fingerprint"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/replay"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
@@ -501,6 +502,7 @@ func (r *Runner) Close() {
 	if r.httpStats != nil {
 		r.httpStats.DisplayTopStats(r.options.NoColor)
 	}
+	r.displayFingerprintReport()
 	if newConns, reusedConns := httpclientpool.GetConnectionStats(); newConns+reusedConns > 0 {
 		total := newConns + reusedConns
 		ratio := float64(reusedConns) / float64(total) * 100
@@ -563,6 +565,42 @@ func (r *Runner) Close() {
 	events.Close()
 }
 
+// displayFingerprintReport logs how diversified the request fingerprints
+// actually were. It is silent when diversification never selected a variant,
+// and always prints the "template -> variant -> use count" table in verbose
+// mode so the rotation is auditable per template and target.
+func (r *Runner) displayFingerprintReport() {
+	selector := fingerprint.Manager()
+	report := selector.Snapshot()
+	if report.TotalSelections == 0 {
+		return
+	}
+
+	gologger.Info().Msgf(
+		"Fingerprint diversity: %d requests, %d/%d variants used (%.1f%% coverage), evenness %.2f, reuse %.1f%%, exhaustion %d, incompatible %d",
+		report.TotalSelections,
+		report.DistinctVariantsUsed,
+		report.DistinctVariantsAvailable,
+		report.Coverage*100,
+		report.Evenness,
+		report.ReuseRate*100,
+		report.ExhaustionEvents,
+		report.IncompatibleSkips,
+	)
+
+	for _, usage := range report.Usage {
+		gologger.Info().Msgf("Fingerprint variant [%s]: %d uses (%.1f%%)", usage.VariantID, usage.Count, usage.Share*100)
+	}
+
+	if !r.options.Verbose {
+		return
+	}
+	gologger.Info().Msg("Fingerprint table (template -> target -> variant -> count):")
+	for _, row := range report.Rows {
+		gologger.Info().Msgf("  %s | %s | %s | %d", row.TemplateID, row.Target, row.VariantID, row.Count)
+	}
+}
+
 // setupPDCPUpload sets up the PDCP upload writer
 // by creating a new writer and returning it
 func (r *Runner) setupPDCPUpload(writer output.Writer) output.Writer {
@@ -608,6 +646,18 @@ func (r *Runner) RunEnumeration() error {
 	// reflects only this run, not totals accumulated across multiple
 	// in-process executions (e.g. SDK / embedded usage).
 	httpclientpool.ResetConnectionStats()
+
+	// Build the request fingerprint variant set for this run and scope the
+	// diversity counters to it. When the flag is off the selector still
+	// exists (so the report is always available) but requests never consult
+	// it.
+	if err := fingerprint.InitManager(fingerprint.ManagerOptions{
+		Enabled:     r.options.FingerprintDiversification,
+		Policy:      fingerprint.PolicyRotate,
+		OnExhausted: fingerprint.ExhaustedReuse,
+	}); err != nil {
+		return err
+	}
 
 	// If the user has asked for DAST server mode, run the live
 	// DAST fuzzing server. -plan never reaches this with those flags set:

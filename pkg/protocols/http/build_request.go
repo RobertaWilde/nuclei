@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/fingerprint"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/race"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/raw"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
@@ -95,6 +96,14 @@ type generatedRequest struct {
 	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
+
+	// fingerprint holds the selected request fingerprint variant once
+	// diversification selected one for this request. It is nil when the
+	// feature is disabled or no compatible variant was available.
+	fingerprint *fingerprint.PreparedRequest
+	// fingerprintURL is the request URL selection was keyed to; it lets the
+	// error path release the accounting if the request is never sent.
+	fingerprintURL string
 }
 
 // setReqURLPattern sets the url request pattern for the generated request
@@ -157,6 +166,64 @@ func (g *generatedRequest) URL() string {
 		return g.rawRequest.FullURL
 	}
 	return ""
+}
+
+// applyFingerprint selects a request fingerprint variant for this request and
+// applies the header, connection and TLS parameters it controls. Selection is
+// skipped entirely when diversification is disabled, so the feature has zero
+// hot-path cost and no behavioural change unless explicitly turned on.
+//
+// Every failure mode is non-fatal: an empty set, an incompatible target or an
+// exhausted variant space leaves the request on its default fingerprint and
+// the boundary is counted in the diversity report rather than failing the
+// scan.
+func (g *generatedRequest) applyFingerprint(templateID string) {
+	if !fingerprint.Enabled() {
+		return
+	}
+
+	rawURL := g.URL()
+	g.fingerprintURL = rawURL
+
+	var standard *retryablehttp.Request
+	if g.request != nil {
+		standard = g.request
+	}
+
+	var rawAdapter fingerprint.RawHeaderView
+	if g.rawRequest != nil {
+		rawAdapter = fingerprint.NewRawHeaderAdapter(g.rawRequest.Headers, g.rawRequest.UnsafeHeaders)
+	}
+
+	prepared, err := fingerprint.Prepare(templateID, rawURL, standard, rawAdapter)
+	if err != nil {
+		// Boundary conditions (empty set, incompatible target, exhausted)
+		// are reported via the selector counters; the request still goes out
+		// with its default fingerprint.
+		return
+	}
+	g.fingerprint = &prepared
+
+	// Reflect the reordered header slice back onto the parsed raw request so
+	// both the rawhttp and pipeline paths emit the variant's order.
+	if g.rawRequest != nil {
+		g.rawRequest.UnsafeHeaders = rawAdapter.GetUnsafeHeaders()
+		// Unsafe requests are sent from the raw bytes, not the parsed header
+		// structure, so rewrite the byte-level head to match the variant.
+		if g.original != nil && g.original.Unsafe && len(g.rawRequest.UnsafeRawBytes) > 0 {
+			g.rawRequest.UnsafeRawBytes = prepared.Selection.Variant.RewriteRawRequestBytes(g.rawRequest.UnsafeRawBytes)
+		}
+	}
+}
+
+// releaseFingerprint undoes the usage accounting when the request was prepared
+// but never reached the wire.
+func (g *generatedRequest) releaseFingerprint(templateID string) {
+	if g.fingerprint == nil {
+		return
+	}
+	g.fingerprint.Release(templateID, g.fingerprintURL)
+	g.fingerprint = nil
 }
 
 // Make creates a http request for the provided input.

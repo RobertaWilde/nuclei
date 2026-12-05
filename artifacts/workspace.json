@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid69588",
+  "B": "/home/dev/feedback/uid69588",
+  "sha": "0d76d3f5aa02b94560d6915925c810f59156a7c5",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "projectdiscovery",
+    "repo": "nuclei",
+    "sha": "0d76d3f5aa02b94560d6915925c810f59156a7c5"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "nuclei",
+    "cloneUrl": "https://github.com/RobertaWilde/nuclei.git"
+  },
+  "at": "2026-12-05T22:43:25.981Z"
+}

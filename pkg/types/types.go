@@ -478,6 +478,10 @@ type Options struct {
 	FuzzingMode string
 	// TlsImpersonate enables TLS impersonation
 	TlsImpersonate bool
+	// FingerprintDiversification rotates request fingerprint variants
+	// (header order/casing, connection reuse, TLS ClientHello) per request so
+	// the scanner does not present one static, WAF-blockable fingerprint.
+	FingerprintDiversification bool
 	// DisplayFuzzPoints enables display of fuzz points for fuzzing
 	DisplayFuzzPoints bool
 	// FuzzAggressionLevel is the level of fuzzing aggression (low, medium, high.)
@@ -845,6 +849,7 @@ func (options *Options) Copy() *Options {
 		FuzzingType:                    options.FuzzingType,
 		FuzzingMode:                    options.FuzzingMode,
 		TlsImpersonate:                 options.TlsImpersonate,
+		FingerprintDiversification:     options.FingerprintDiversification,
 		DisplayFuzzPoints:              options.DisplayFuzzPoints,
 		FuzzAggressionLevel:            options.FuzzAggressionLevel,
 		FuzzParamFrequency:             options.FuzzParamFrequency,

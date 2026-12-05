@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/fingerprint"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
@@ -228,6 +229,12 @@ type Configuration struct {
 	Connection *ConnectionConfiguration
 	// ResponseHeaderTimeout is the timeout for response body to be read from the server
 	ResponseHeaderTimeout time.Duration
+	// FingerprintID is the id of the request fingerprint variant selected
+	// for this request. It participates in the client and transport hashes so
+	// each TLS ClientHello shape gets its own pooled transport, and it drives
+	// the impersonation strategy in DialTLSContext. An empty value preserves
+	// the pre-fingerprint behaviour.
+	FingerprintID string
 }
 
 func (c *Configuration) Clone() *Configuration {
@@ -278,6 +285,13 @@ func (c *Configuration) Hash() string {
 	}
 	builder.WriteString("r")
 	builder.WriteString(strconv.FormatInt(int64(c.ResponseHeaderTimeout.Seconds()), 10))
+	if c.FingerprintID != "" {
+		// The variant id must participate in the hash: two configurations
+		// differing only in their TLS fingerprint must not share a transport,
+		// otherwise the pooled ClientHello would ignore the selected variant.
+		builder.WriteString("|fp")
+		builder.WriteString(c.FingerprintID)
+	}
 	hash := builder.String()
 	return hash
 }
@@ -430,12 +444,23 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 	// actually live on http.Transport participate in the key, so clients
 	// that differ in client-level settings (redirect policy, cookies,
 	// timeout) still share a single connection pool per host.
-	transportKey := transportHash(host, disableKeepAlives, maxIdleConns, maxIdleConnsPerHost, maxConnsPerHost, responseHeaderTimeout)
+	transportKey := transportHash(host, disableKeepAlives, maxIdleConns, maxIdleConnsPerHost, maxConnsPerHost, responseHeaderTimeout, configuration.FingerprintID)
 
 	createTransport := func() (http.RoundTripper, error) {
 		tlsConfig, err := NewTLSConfig(options)
 		if err != nil {
 			return nil, err
+		}
+
+		// Resolve the selected fingerprint's TLS profile. The variant id is
+		// part of the transport hash, so a transport built here is only ever
+		// handed back to requests carrying the same ClientHello shape.
+		var fingerprintVariant *fingerprint.Variant
+		if configuration.FingerprintID != "" {
+			if variant, ok := fingerprint.Manager().Variant(configuration.FingerprintID); ok {
+				fingerprintVariant = variant
+				fingerprintVariant.ApplyTLSConfig(tlsConfig)
+			}
 		}
 
 		// Wrap keep-alive dials so an idle leftover can close the connection
@@ -464,6 +489,13 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			ForceAttemptHTTP2: options.ForceAttemptHTTP2,
 			DialContext:       trackDesync(dialers.Fastdialer.Dial),
 			DialTLSContext: trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if fingerprintVariant != nil && fingerprintVariant.TLS.Strategy != impersonate.None {
+					identity, identityErr := fingerprintVariant.TLS.Identity()
+					if identityErr != nil {
+						return nil, identityErr
+					}
+					return dialers.Fastdialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, fingerprintVariant.TLS.Strategy, identity)
+				}
 				if options.TlsImpersonate {
 					return dialers.Fastdialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, impersonate.Random, nil)
 				}
@@ -657,7 +689,7 @@ var sharedTLSSessionCache = tls.NewLRUClientSessionCache(2048)
 // transportHash identifies a shareable transport. Only parameters that live
 // on http.Transport participate; everything else (redirects, cookie jars,
 // client timeouts) is layered on top by the per-configuration client.
-func transportHash(host string, disableKeepAlives bool, maxIdleConns, maxIdleConnsPerHost, maxConnsPerHost int, responseHeaderTimeout time.Duration) string {
+func transportHash(host string, disableKeepAlives bool, maxIdleConns, maxIdleConnsPerHost, maxConnsPerHost int, responseHeaderTimeout time.Duration, fingerprintID string) string {
 	builder := &strings.Builder{}
 	builder.Grow(len(host) + 32)
 	builder.WriteString(host)
@@ -671,6 +703,10 @@ func transportHash(host string, disableKeepAlives bool, maxIdleConns, maxIdleCon
 	builder.WriteString(strconv.Itoa(maxConnsPerHost))
 	builder.WriteString("|rht")
 	builder.WriteString(strconv.FormatInt(int64(responseHeaderTimeout), 10))
+	if fingerprintID != "" {
+		builder.WriteString("|fp")
+		builder.WriteString(fingerprintID)
+	}
 	return builder.String()
 }
 

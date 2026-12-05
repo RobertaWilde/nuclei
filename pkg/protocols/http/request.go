@@ -43,6 +43,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/fingerprint"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httputils"
@@ -1334,6 +1335,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		return hosterrorscache.ErrUnresponsiveHost
 	}
 
+	// Diversify the request fingerprint (header order/casing, connection
+	// reuse, TLS ClientHello) before any transport is selected, so the
+	// client pool can key the transport on the chosen variant.
+	generatedRequest.applyFingerprint(request.options.TemplateID)
+
 	// A request that fails from here on counts as one error, so its caller
 	// counts the request only. A variable left unresolved skips the request
 	// instead.
@@ -1480,9 +1486,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rawURL = formedURL
 			}
 
+			// The pipeline client's map-based API cannot express a wire
+			// header order, so this path still diversifies through header
+			// casing and the connection/TLS dimensions; exact order is
+			// guaranteed on the unsafe rawhttp path instead.
+			pipelineHeaders := generators.ExpandMapValues(generatedRequest.rawRequest.Headers)
 			resp, err = generatedRequest.pipelinedClient.DoRaw(
 				generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
-				generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
+				pipelineHeaders,
 				io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
 			sent = true
 		} else if generatedRequest.request != nil {
@@ -1567,6 +1578,18 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					connConfig = connConfig.Clone()
 				}
 				connConfig.ResponseHeaderTimeout = updatedTimeout.Timeout
+			}
+			if generatedRequest.fingerprint != nil {
+				// Clone before mutating so the template-level shared
+				// configuration is never altered for sibling requests.
+				connConfig = connConfig.Clone()
+				connConfig.FingerprintID = generatedRequest.fingerprint.FingerprintID
+				if generatedRequest.fingerprint.Selection.Variant.Connection == fingerprint.ConnectionClose {
+					if connConfig.Connection == nil {
+						connConfig.Connection = &httpclientpool.ConnectionConfiguration{}
+					}
+					connConfig.Connection.DisableKeepAlive = true
+				}
 			}
 
 			// a pinned target gets its own client, so a keep-alive connection
@@ -1726,6 +1749,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	targetHost := hostname
 
 	if err != nil {
+		// The fingerprint usage was counted up front. If nothing reached the
+		// wire, release the slot so an aborted request cannot exhaust the
+		// variant space for this target.
+		if !sent {
+			generatedRequest.releaseFingerprint(request.options.TemplateID)
+		}
 		// rawhttp doesn't support draining response bodies.
 		if resp != nil && resp.Body != nil && generatedRequest.rawRequest == nil && !generatedRequest.original.Pipeline {
 			_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)

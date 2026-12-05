@@ -265,6 +265,7 @@ CONFIGURATIONS:
    -mrbi, -max-request-body-inflight int max request body bytes held by in-flight http requests; requests with bodies of 1MB or more queue past it (0 disables)
    -reset                                reset removes all nuclei configuration and data files (including nuclei-templates)
    -tlsi, -tls-impersonate               enable experimental client hello (ja3) tls randomization
+   -fpd, -fingerprint-diversify          rotate request fingerprint variants (header order/casing, connection reuse, TLS ClientHello) per request to evade static scanner fingerprints
    -hae, -http-api-endpoint string       experimental http api endpoint
 
 INTERACTSH:
