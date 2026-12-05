@@ -246,11 +246,26 @@ type ResultEvent struct {
 	FileToIndexPosition map[string]int `json:"-"`
 	TemplateVerifier    string         `json:"-"`
 	Error               string         `json:"error,omitempty"`
+	// RequestBudget is set on the annotation emitted when a target stops
+	// receiving work because its request budget is exhausted or its value
+	// became negative. It is not set on findings.
+	RequestBudget *RequestBudgetInfo `json:"request-budget,omitempty"`
 	// TemplateInfo is the info as the template wrote it, kept only when
 	// placeholders changed the text. The changed fields can carry response data,
 	// so they are redacted like the raw request and response. It is bookkeeping,
 	// so no exporter writes it; mongo serializes with bson tags, not json ones.
 	TemplateInfo *model.Info `json:"-" bson:"-"`
+}
+
+// RequestBudgetInfo is the target-budget-used-benefit record attached to a
+// budget termination annotation.
+type RequestBudgetInfo struct {
+	Budget     int64  `json:"budget"`
+	Used       int64  `json:"used"`
+	Benefit    int64  `json:"benefit"`
+	Exhausted  bool   `json:"exhausted"`
+	Terminated bool   `json:"terminated"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // MarshalJSON encodes the event with every map nested in Metadata keyed by
@@ -354,7 +369,7 @@ func (w *StandardWriter) ResultCount() int {
 
 // Write writes the event to file and/or screen.
 func (w *StandardWriter) Write(event *ResultEvent) error {
-	if event.Error != "" && !w.matcherStatus {
+	if event.Error != "" && !w.matcherStatus && event.RequestBudget == nil {
 		return nil
 	}
 

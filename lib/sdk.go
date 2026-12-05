@@ -27,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
+	"github.com/projectdiscovery/nuclei/v3/pkg/targetbudget"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -373,6 +374,16 @@ func (e *NucleiEngine) ExecuteWithCallback(callback ...func(event *output.Result
 // Options return nuclei Type Options
 func (e *NucleiEngine) Options() *types.Options {
 	return e.opts
+}
+
+// SetRequestBudget enables per-target request budgeting for SDK callbacks and
+// scans started after this call. It accepts a zero budget: no request will be
+// sent to any target.
+func (e *NucleiEngine) SetRequestBudget(config targetbudget.Config) {
+	e.opts.SetRequestBudgetConfig(config)
+	if e.engine != nil {
+		e.engine.SetRequestBudget(config)
+	}
 }
 
 // Engine returns core Executer of nuclei

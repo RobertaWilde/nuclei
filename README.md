@@ -305,6 +305,11 @@ UNCOVER:
 RATE-LIMIT:
    -rl, -rate-limit int               maximum number of requests to send per second (default 150)
    -rld, -rate-limit-duration value   maximum number of requests to send per second (default 1s)
+   -request-budget int                maximum number of requests per target (-1 disables; 0 sends none)
+   -request-budget-stop-negative      stop a target once its value becomes negative
+   -request-budget-benefit-threshold int  minimum target value when -request-budget-stop-negative is enabled
+   -request-budget-benefit-per-result int value credited for each finding (default 1)
+   -request-budget-request-cost int   value charged for each request (default 1)
    -host-backoff                      slow down a host that starts blocking (429, repeated 403s, connection failures)
    -host-backoff-max value            maximum delay applied to a host that is blocking (default 30s)
    -per-host-rate-limit               enable per-host rate limiting (global rate limit becomes unlimited when enabled)

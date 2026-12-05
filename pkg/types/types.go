@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/targetbudget"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/utils/errkit"
@@ -164,6 +165,22 @@ type Options struct {
 	Retries int
 	// Rate-Limit is the maximum number of requests per specified target
 	RateLimit int
+	// RequestBudget is the maximum number of requests a single target may run.
+	// A negative value disables budgeting. Zero is a real budget and admits no
+	// requests; use RequestBudgetConfigured when that must be explicit.
+	RequestBudget int
+	// RequestBudgetConfigured enables RequestBudget even when it is zero.
+	RequestBudgetConfigured bool
+	// RequestBudgetStopOnNegative terminates a target once its cumulative
+	// value falls below RequestBudgetBenefitThreshold.
+	RequestBudgetStopOnNegative bool
+	// RequestBudgetBenefitThreshold is the value at or above which a target
+	// may continue when negative-benefit termination is enabled.
+	RequestBudgetBenefitThreshold int
+	// RequestBudgetBenefitPerResult is the value credited for one finding.
+	RequestBudgetBenefitPerResult int
+	// RequestBudgetRequestCost is the value charged for one request.
+	RequestBudgetRequestCost int
 	// Rate Limit Duration interval between burst resets
 	RateLimitDuration time.Duration
 	// Rate-Limit is the maximum number of requests per minute for specified target
@@ -646,6 +663,43 @@ func (options *Options) ReleaseTemplateThread() {
 	}
 }
 
+// EnableRequestBudget turns on per-target request budgeting, including a
+// zero-request budget.
+func (options *Options) EnableRequestBudget(budget int) {
+	options.RequestBudget = budget
+	options.RequestBudgetConfigured = true
+}
+
+// SetRequestBudgetConfig configures per-target request budgeting and value
+// evaluation in one call.
+func (options *Options) SetRequestBudgetConfig(config targetbudget.Config) {
+	options.RequestBudget = int(config.Budget)
+	options.RequestBudgetStopOnNegative = config.StopOnNegativeBenefit
+	options.RequestBudgetBenefitThreshold = int(config.BenefitThreshold)
+	options.RequestBudgetBenefitPerResult = int(config.BenefitPerResult)
+	options.RequestBudgetRequestCost = int(config.RequestCost)
+	options.RequestBudgetConfigured = true
+}
+
+// GetRequestBudgetConfig returns the configured per-target budget. A positive
+// budget enables it even when the compatibility flag was not set explicitly;
+// zero only enables it through EnableRequestBudget or the explicit flag.
+func (options *Options) GetRequestBudgetConfig() (targetbudget.Config, bool) {
+	if options.RequestBudget < 0 {
+		return targetbudget.Config{}, false
+	}
+	if options.RequestBudget == 0 && !options.RequestBudgetConfigured {
+		return targetbudget.Config{}, false
+	}
+	return targetbudget.Config{
+		Budget:                int64(options.RequestBudget),
+		BenefitPerResult:      int64(options.RequestBudgetBenefitPerResult),
+		RequestCost:           int64(options.RequestBudgetRequestCost),
+		StopOnNegativeBenefit: options.RequestBudgetStopOnNegative,
+		BenefitThreshold:      int64(options.RequestBudgetBenefitThreshold),
+	}, true
+}
+
 // Copy returns a copy of the options.
 func (options *Options) Copy() *Options {
 	optCopy := &Options{
@@ -709,6 +763,12 @@ func (options *Options) Copy() *Options {
 		Timeout:                        options.Timeout,
 		Retries:                        options.Retries,
 		RateLimit:                      options.RateLimit,
+		RequestBudget:                  options.RequestBudget,
+		RequestBudgetConfigured:        options.RequestBudgetConfigured,
+		RequestBudgetStopOnNegative:    options.RequestBudgetStopOnNegative,
+		RequestBudgetBenefitThreshold:  options.RequestBudgetBenefitThreshold,
+		RequestBudgetBenefitPerResult:  options.RequestBudgetBenefitPerResult,
+		RequestBudgetRequestCost:       options.RequestBudgetRequestCost,
 		RateLimitDuration:              options.RateLimitDuration,
 		RateLimitMinute:                options.RateLimitMinute,
 		PageTimeout:                    options.PageTimeout,
@@ -985,6 +1045,7 @@ func (options *Options) HasClientCertificates() bool {
 func DefaultOptions() *Options {
 	return &Options{
 		RateLimit:                  150,
+		RequestBudget:              -1,
 		RateLimitDuration:          time.Second,
 		BulkSize:                   25,
 		TemplateThreads:            25,

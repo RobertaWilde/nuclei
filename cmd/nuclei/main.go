@@ -483,6 +483,11 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("rate-limit", "Rate-Limit",
 		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", 150, "maximum number of requests to send per second"),
 		flagSet.DurationVarP(&options.RateLimitDuration, "rate-limit-duration", "rld", time.Second, "maximum number of requests to send per second"),
+		flagSet.IntVar(&options.RequestBudget, "request-budget", -1, "maximum number of requests per target (-1 disables; 0 sends none)"),
+		flagSet.BoolVar(&options.RequestBudgetStopOnNegative, "request-budget-stop-negative", false, "stop a target once its value becomes negative"),
+		flagSet.IntVar(&options.RequestBudgetBenefitThreshold, "request-budget-benefit-threshold", 0, "minimum target value when -request-budget-stop-negative is enabled"),
+		flagSet.IntVar(&options.RequestBudgetBenefitPerResult, "request-budget-benefit-per-result", 1, "value credited for each finding"),
+		flagSet.IntVar(&options.RequestBudgetRequestCost, "request-budget-request-cost", 1, "value charged for each request"),
 		flagSet.BoolVar(&options.HostBackoff, "host-backoff", false, "slow down a host that starts blocking (429, repeated 403s, connection failures)"),
 		flagSet.DurationVar(&options.HostBackoffMax, "host-backoff-max", 30*time.Second, "maximum delay applied to a host that is blocking"),
 		flagSet.BoolVar(&options.PerHostRateLimit, "per-host-rate-limit", false, "enable per-host rate limiting (global rate limit becomes unlimited when enabled)"),
@@ -628,6 +633,9 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 	if err != nil {
 		fatalf("Could not load configuration: %s\n", err)
 	}
+	if options.RequestBudget >= 0 {
+		options.RequestBudgetConfigured = true
+	}
 	pdcpAuth = cliOnlyDynamicValue(flagSet, "auth", pdcpAuth)
 
 	if disableUpdateCheck {
@@ -696,6 +704,9 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 	}
 	if tempSecretsDir != "" {
 		setInlineSecretsTempDir(tempSecretsDir)
+	}
+	if options.RequestBudget >= 0 {
+		options.RequestBudgetConfigured = true
 	}
 
 	if options.LeaveDefaultPorts {

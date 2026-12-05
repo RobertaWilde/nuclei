@@ -509,6 +509,7 @@ These tools help identify performance bottlenecks and memory leaks, allowing for
 
 ## Project Structure
 
+- [pkg/targetbudget](./pkg/targetbudget) - Per-target request budget, value accounting, and termination decisions.
 - [pkg/reporting](./pkg/reporting) - Reporting modules for nuclei.
 - [pkg/reporting/exporters/sarif](./pkg/reporting/exporters/sarif) - Sarif Result Exporter
 - [pkg/reporting/exporters/markdown](./pkg/reporting/exporters/markdown) - Markdown Result Exporter
@@ -555,6 +556,26 @@ These tools help identify performance bottlenecks and memory leaks, allowing for
 - [pkg/protocols/headless/engine](./pkg/protocols/headless/engine) - Internal Headless implementation
 - [pkg/protocols/dns](./pkg/protocols/dns) - DNS protocol
 - [pkg/projectfile](./pkg/projectfile) - Project File Implementation
+
+### Per-Target Request Budget
+
+`pkg/targetbudget` keeps one state per target with the fields
+`target`, `budget`, `used`, and `benefit`. Repeated targets share the same
+state, so appearing twice in the input cannot reset or double the budget.
+`Reserve` admits a template's declared request count only when it fits in the
+remaining budget. At the exact boundary it admits the template, marks the target
+exhausted, and records a `budget_exhausted` decision. A rejected template
+records the same decision without consuming the rejected requests. Admission is
+all-or-nothing per template: a template whose declared request count exceeds the
+remaining budget is skipped instead of running partially.
+
+With `StopOnNegativeBenefit`, after a template finishes its findings are
+credited and its reserved requests are charged. If the cumulative value drops
+below the configured threshold, the target gets a `negative_benefit` decision
+and no later template runs on it. Budget and value decisions are returned by
+`Manager.Decisions()`; `Engine.RequestBudgetStates()` exposes the current
+`State` records. Exhaustion or early termination also emits one output
+annotation carrying the `request-budget` record.
 
 ### Notes
 

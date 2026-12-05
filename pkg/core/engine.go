@@ -7,6 +7,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/targetbudget"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -55,6 +56,10 @@ type Engine struct {
 	planRun                   PlanRun
 	resultHook                ResultHook
 	Logger                    *gologger.Logger
+	// targetBudget is nil unless per-target request budgeting is enabled.
+	// budgetNotified ensures one target gets at most one budget annotation.
+	targetBudget   *targetbudget.Manager
+	budgetNotified sync.Map
 }
 
 // ResultHook observes the results of a template run on a target.
@@ -71,6 +76,9 @@ func New(options *types.Options) *Engine {
 	engine := &Engine{
 		options: options,
 		Logger:  options.Logger,
+	}
+	if config, enabled := options.GetRequestBudgetConfig(); enabled {
+		engine.targetBudget = targetbudget.New(config)
 	}
 	engine.workPool = engine.GetWorkPool()
 	return engine
@@ -100,6 +108,34 @@ func (e *Engine) SetExecuterOptions(options *protocols.ExecutorOptions) {
 // SetTemplateExecutionCallback registers a callback for template execution lifecycle events.
 func (e *Engine) SetTemplateExecutionCallback(callback TemplateExecutionCallback) {
 	e.templateExecutionCallback = callback
+}
+
+// SetRequestBudget enables per-target request budgeting for the scan and
+// returns its manager. A configuration with Budget zero admits no requests,
+// while negative budgets reject all requests as well. Callers that do not
+// want budgeting should leave it unset; existing templates do not need to
+// change to run with or without it.
+func (e *Engine) SetRequestBudget(config targetbudget.Config) *targetbudget.Manager {
+	e.targetBudget = targetbudget.New(config)
+	e.budgetNotified = sync.Map{}
+	return e.targetBudget
+}
+
+// RequestBudget returns the engine's target budget manager, if enabled.
+func (e *Engine) RequestBudget() *targetbudget.Manager {
+	return e.targetBudget
+}
+
+// RequestBudgetStates returns a snapshot of every target's
+// target-budget-used-benefit record.
+func (e *Engine) RequestBudgetStates() []targetbudget.State {
+	return e.targetBudget.States()
+}
+
+// RequestBudgetDecisions returns the recorded budget and benefit termination
+// decisions.
+func (e *Engine) RequestBudgetDecisions() []targetbudget.Decision {
+	return e.targetBudget.Decisions()
 }
 
 func (e *Engine) templateExecutionStarted(template *templates.Template, target string) func(error) {

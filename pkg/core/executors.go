@@ -315,6 +315,13 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			continue
 		}
 
+		// A target whose budget is exhausted or whose value turned negative
+		// stops here: no remaining template on it can run.
+		if e.requestBudgetStopped(tpl, target) {
+			e.tasksDone(1)
+			continue
+		}
+
 		// A target whose own address is down gets one event, not one per
 		// template (#7049). That address stays down, so after the event the
 		// templates that send only to the target are skipped without one.
@@ -500,6 +507,22 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 		return false, nil
 	}
 	defer func() { finish(err == nil) }()
+
+	budgetState, admitted, budgeted := e.reserveRequestBudget(template, value)
+	if !admitted {
+		e.annotateRequestBudget(template, value, budgetState)
+		return false, nil
+	}
+	var budgetResults int64
+	if budgeted {
+		defer func() {
+			if budgetResults == 0 && matched {
+				budgetResults = 1
+			}
+			e.settleRequestBudget(template, value, budgetResults)
+		}()
+	}
+
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
 	// every protocol dials the target's host through its pinned ip, if any
@@ -510,13 +533,16 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 
 	switch template.Type() {
 	case types.WorkflowProtocol:
-		return e.executeWorkflow(scanCtx, template.CompiledWorkflow), nil
+		matched = e.executeWorkflow(scanCtx, template.CompiledWorkflow)
+		budgetResults = int64(len(scanCtx.GenerateResult()))
+		return matched, nil
 	default:
 		if e.Callback != nil {
 			results, execErr := template.Executer.ExecuteWithResults(scanCtx)
 			if execErr != nil {
 				return false, execErr
 			}
+			budgetResults = int64(len(results))
 			for _, result := range results {
 				e.Callback(result)
 			}
@@ -526,6 +552,7 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 			return len(results) > 0, nil
 		}
 		matched, err = template.Executer.Execute(scanCtx)
+		budgetResults = int64(len(scanCtx.GenerateResult()))
 		if e.resultHook != nil {
 			e.resultHook(value, scanCtx.GenerateResult())
 		}

@@ -300,6 +300,11 @@ UNCOVER:
 RATE-LIMIT:
    -rl, -rate-limit int               maximum number of requests to send per second (default 150)
    -rld, -rate-limit-duration value   maximum number of requests to send per second (default 1s)
+   -request-budget int                每个目标的请求预算（-1 禁用；0 不发送任何请求）
+   -request-budget-stop-negative      目标收益为负时提前终止
+   -request-budget-benefit-threshold int  启用提前终止时的最小目标收益
+   -request-budget-benefit-per-result int 每个发现计入的收益（默认 1）
+   -request-budget-request-cost int   每个请求计入的成本（默认 1）
    -per-host-rate-limit               enable per-host rate limiting (global rate limit becomes unlimited when enabled)
    -rlm, -rate-limit-minute int       maximum number of requests to send per minute (DEPRECATED)
    -bs, -bulk-size int                maximum number of hosts to be analyzed in parallel per template (default 25)
